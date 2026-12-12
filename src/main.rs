@@ -31,19 +31,54 @@ enum Tick {
     Anim,
 }
 
+/// A startup flag that short-circuits before any backend or terminal setup.
+enum EarlyExit {
+    /// `--version`: print the build version from Cargo.toml.
+    Version,
+    /// `--bridge-version`: print the version of the linked whatsmeow archive.
+    BridgeVersion,
+    /// No early-exit flag: proceed with normal startup.
+    None,
+}
+
+/// Inspect the raw process args for an early-exit flag. Pure so it can be
+/// unit-tested without starting the TUI.
+fn early_exit(args: &[String]) -> EarlyExit {
+    if args.iter().any(|a| a == "--version") {
+        EarlyExit::Version
+    } else if args.iter().any(|a| a == "--bridge-version") {
+        EarlyExit::BridgeVersion
+    } else {
+        EarlyExit::None
+    }
+}
+
+/// The `--version` output. The version resolves from Cargo.toml at compile time
+/// rather than a hard-coded literal.
+fn version_line() -> String {
+    format!("wpp-tui {}", env!("CARGO_PKG_VERSION"))
+}
+
 /// P1 entrypoint: set up the terminal, run the TUI event loop against the mock
 /// backend, then always restore the terminal — even if the loop errored.
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Smoke path for the Go FFI bridge: `wpp-tui --bridge-version` prints the
-    // version string read out of the linked whatsmeow c-archive and exits. Used
-    // to verify the archive built and links (see issue #5).
-    if std::env::args().any(|a| a == "--bridge-version") {
-        #[cfg(feature = "whatsmeow")]
-        println!("{}", bridge::version());
-        #[cfg(not(feature = "whatsmeow"))]
-        println!("whatsmeow feature not enabled; rebuild with --features whatsmeow");
-        return Ok(());
+    match early_exit(&std::env::args().collect::<Vec<_>>()) {
+        EarlyExit::Version => {
+            println!("{}", version_line());
+            return Ok(());
+        }
+        // Smoke path for the Go FFI bridge: `wpp-tui --bridge-version` prints
+        // the version string read out of the linked whatsmeow c-archive and
+        // exits. Used to verify the archive built and links (see issue #5).
+        EarlyExit::BridgeVersion => {
+            #[cfg(feature = "whatsmeow")]
+            println!("{}", bridge::version());
+            #[cfg(not(feature = "whatsmeow"))]
+            println!("whatsmeow feature not enabled; rebuild with --features whatsmeow");
+            return Ok(());
+        }
+        EarlyExit::None => {}
     }
 
     let backend = make_backend();
@@ -198,4 +233,47 @@ async fn run(terminal: &mut Term, app: &mut App, backend: Arc<dyn Backend>) -> R
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_of(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn detects_version_flag() {
+        assert!(matches!(
+            early_exit(&args_of(&["wpp-tui", "--version"])),
+            EarlyExit::Version
+        ));
+    }
+
+    #[test]
+    fn detects_bridge_version_flag() {
+        assert!(matches!(
+            early_exit(&args_of(&["wpp-tui", "--bridge-version"])),
+            EarlyExit::BridgeVersion
+        ));
+    }
+
+    #[test]
+    fn no_flag_is_normal_startup() {
+        assert!(matches!(
+            early_exit(&args_of(&["wpp-tui"])),
+            EarlyExit::None
+        ));
+    }
+
+    #[test]
+    fn version_line_comes_from_cargo_toml() {
+        assert_eq!(version_line(), "wpp-tui 0.1.0");
+        // Guards against hard-coding: the version must resolve from the manifest.
+        assert_eq!(
+            version_line(),
+            format!("wpp-tui {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
 }
