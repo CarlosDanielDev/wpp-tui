@@ -31,19 +31,65 @@ enum Tick {
     Anim,
 }
 
+/// Flags that short-circuit normal startup: print to stdout and exit 0 before
+/// any backend or terminal setup runs.
+enum EarlyExit {
+    Help,
+    Version,
+    BridgeVersion,
+}
+
+/// Inspect the raw argv for an early-exit flag. Pure (takes `&[String]`) so it
+/// can be unit-tested without initialising the terminal or backend.
+fn early_exit_flag(args: &[String]) -> Option<EarlyExit> {
+    args.iter().find_map(|arg| match arg.as_str() {
+        "--help" => Some(EarlyExit::Help),
+        "--version" => Some(EarlyExit::Version),
+        "--bridge-version" => Some(EarlyExit::BridgeVersion),
+        _ => None,
+    })
+}
+
+/// One-line-per-flag usage text shown by `--help`.
+fn usage_text() -> String {
+    let mut text = String::from(
+        "wpp-tui — DOS-style terminal WhatsApp client\n\n\
+         USAGE:\n    wpp-tui [FLAGS]\n\n\
+         FLAGS:\n",
+    );
+    text.push_str("    --help             Print this help message and exit\n");
+    text.push_str("    --version          Print the wpp-tui version and exit\n");
+    text.push_str("    --bridge-version   Print the linked whatsmeow bridge version and exit\n");
+    text
+}
+
 /// P1 entrypoint: set up the terminal, run the TUI event loop against the mock
 /// backend, then always restore the terminal — even if the loop errored.
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Smoke path for the Go FFI bridge: `wpp-tui --bridge-version` prints the
-    // version string read out of the linked whatsmeow c-archive and exits. Used
-    // to verify the archive built and links (see issue #5).
-    if std::env::args().any(|a| a == "--bridge-version") {
-        #[cfg(feature = "whatsmeow")]
-        println!("{}", bridge::version());
-        #[cfg(not(feature = "whatsmeow"))]
-        println!("whatsmeow feature not enabled; rebuild with --features whatsmeow");
-        return Ok(());
+    let args: Vec<String> = std::env::args().collect();
+
+    match early_exit_flag(&args) {
+        Some(EarlyExit::Help) => {
+            print!("{}", usage_text());
+            return Ok(());
+        }
+        Some(EarlyExit::Version) => {
+            println!("wpp-tui {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some(EarlyExit::BridgeVersion) => {
+            // Smoke path for the Go FFI bridge: `wpp-tui --bridge-version`
+            // prints the version string read out of the linked whatsmeow
+            // c-archive and exits. Used to verify the archive built and links
+            // (see issue #5).
+            #[cfg(feature = "whatsmeow")]
+            println!("{}", bridge::version());
+            #[cfg(not(feature = "whatsmeow"))]
+            println!("whatsmeow feature not enabled; rebuild with --features whatsmeow");
+            return Ok(());
+        }
+        None => {}
     }
 
     let backend = make_backend();
@@ -198,4 +244,51 @@ async fn run(terminal: &mut Term, app: &mut App, backend: Arc<dyn Backend>) -> R
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn help_flag_is_detected() {
+        assert!(matches!(
+            early_exit_flag(&args(&["wpp-tui", "--help"])),
+            Some(EarlyExit::Help)
+        ));
+    }
+
+    #[test]
+    fn version_flag_is_detected() {
+        assert!(matches!(
+            early_exit_flag(&args(&["wpp-tui", "--version"])),
+            Some(EarlyExit::Version)
+        ));
+    }
+
+    #[test]
+    fn bridge_version_flag_is_detected() {
+        assert!(matches!(
+            early_exit_flag(&args(&["wpp-tui", "--bridge-version"])),
+            Some(EarlyExit::BridgeVersion)
+        ));
+    }
+
+    #[test]
+    fn unknown_flags_return_none() {
+        assert!(early_exit_flag(&args(&["wpp-tui"])).is_none());
+        assert!(early_exit_flag(&args(&["wpp-tui", "--mock"])).is_none());
+    }
+
+    #[test]
+    fn usage_lists_every_flag() {
+        let usage = usage_text();
+        assert!(usage.contains("--help"));
+        assert!(usage.contains("--version"));
+        assert!(usage.contains("--bridge-version"));
+    }
 }
